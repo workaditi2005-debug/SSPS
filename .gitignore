@@ -1,0 +1,9 @@
+instance/
+*.db*
+secret.key
+.env
+__pycache__/
+.venv/
+config.json
+build/
+dist/
