@@ -1,4 +1,5 @@
 instance/
+*.db
 *.db*
 secret.key
 .env

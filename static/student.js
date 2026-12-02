@@ -434,10 +434,25 @@ const VIEWS = {
   },
 
   async privacy() {
-    const d = await api('/privacy');
+    const [d, meNow] = await Promise.all([api('/privacy'), api('/me')]);
+    if (meNow) me = meNow;
     return `
       <h1>Privacy & Data Rights</h1>
       <p class="meta">How your portfolio data and educational records are managed and protected.</p>
+      <div class="panel">
+        <h3 style="margin-bottom:8px;">Public Portfolio Sharing Controls</h3>
+        <p class="meta" style="margin:0 0 14px 0;">Control whether your public portfolio URL (<code>/p/${esc(me.username)}</code>) and email address are visible to recruiters.</p>
+        <div style="display:flex; gap:20px; flex-wrap:wrap; align-items:center;">
+          <label style="display:inline-flex; align-items:center; gap:8px; cursor:pointer; font-weight:600;">
+            <input type="checkbox" id="priv_is_public" ${me.is_public ? 'checked' : ''} onchange="savePrivacySettings()" style="width:18px; height:18px; cursor:pointer;">
+            Enable Public Portfolio Link
+          </label>
+          <label style="display:inline-flex; align-items:center; gap:8px; cursor:pointer; font-weight:600;">
+            <input type="checkbox" id="priv_show_email" ${me.show_email ? 'checked' : ''} onchange="savePrivacySettings()" style="width:18px; height:18px; cursor:pointer;">
+            Show Email on Public Portfolio &amp; PDF
+          </label>
+        </div>
+      </div>
       ${Object.entries(d).map(([k, v]) => `
         <div class="panel">
           <h3 style="text-transform:capitalize; margin-bottom:6px;">${esc(k)}</h3>
@@ -525,6 +540,17 @@ window.deleteStudentItem = run(async (kind, id) => {
     toast('Item deleted.');
     await switchTab(activeTab);
   }
+});
+
+window.savePrivacySettings = run(async () => {
+  const is_public = !!$('#priv_is_public')?.checked;
+  const show_email = !!$('#priv_show_email')?.checked;
+  const res = await api('/privacy', 'POST', { is_public, show_email });
+  if (me) {
+    me.is_public = res.is_public;
+    me.show_email = res.show_email;
+  }
+  toast('Privacy preferences updated.');
 });
 
 window.copyMyPublicLink = function (url) {

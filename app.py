@@ -1,5 +1,5 @@
 """SSPS backend: Flask REST API + SQLite. Run directly to start the multi-user server."""
-import os, sys, io, csv, sqlite3, secrets, hmac
+import os, sys, io, csv, sqlite3, secrets, hmac, time
 from urllib.parse import urlsplit
 from datetime import timedelta
 from functools import wraps
@@ -18,20 +18,30 @@ app = Flask(__name__, static_folder=os.path.join(RES, "static"), static_url_path
 
 def _secret():
     p = os.path.join(DATA, "secret.key")
-    if not os.path.exists(p):
-        with open(p, "w") as f:
+    try:
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        pass
+    else:
+        with os.fdopen(fd, "w") as f:
             f.write(secrets.token_hex(32))
-    return open(p).read()
+    with open(p, "r") as f:
+        return f.read()
 
+
+HTTPS = os.getenv("SSPS_HTTPS") == "1"
+if HTTPS and not os.environ.get("SSPS_SECRET_KEY"):
+    raise RuntimeError("Set SSPS_SECRET_KEY when SSPS_HTTPS=1.")
 
 app.secret_key = os.environ.get("SSPS_SECRET_KEY") or _secret()
-app.config.update(SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SECURE=os.getenv("SSPS_HTTPS") == "1", PERMANENT_SESSION_LIFETIME=timedelta(hours=8), MAX_CONTENT_LENGTH=1024*1024)
+app.config.update(SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SECURE=HTTPS, PERMANENT_SESSION_LIFETIME=timedelta(hours=8), MAX_CONTENT_LENGTH=1024*1024)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, actor INTEGER, action TEXT, subject TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL,
   full_name TEXT NOT NULL, email TEXT DEFAULT '', role TEXT NOT NULL CHECK(role IN('student','faculty','admin')),
+  is_public INTEGER NOT NULL DEFAULT 0, show_email INTEGER NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS skill_categories(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS skills(
@@ -98,20 +108,30 @@ def bad(m, c=400):
 
 
 def user_row(uid):
-    return q("SELECT id,username,full_name,email,role FROM users WHERE id=?", (uid,), True)
+    r = q("SELECT id,username,full_name,email,role,is_public,show_email FROM users WHERE id=?", (uid,), True)
+    if r:
+        r["is_public"] = bool(r["is_public"])
+        r["show_email"] = bool(r["show_email"])
+    return r
+
+
+def _valid_token(token):
+    if not token:
+        return None
+    ex("DELETE FROM auth_tokens WHERE datetime(created_at) <= datetime('now', '-8 hours')")
+    return q("SELECT user_id, role FROM auth_tokens WHERE token=?", (token,), True)
 
 
 def get_current_user():
     token = request.headers.get("X-Auth-Token") or request.headers.get("Authorization", "").replace("Bearer ", "").strip()
-    if token:
-        tok = q("SELECT user_id, role FROM auth_tokens WHERE token=?", (token,), True)
-        if tok:
-            u = user_row(tok["user_id"])
-            if u:
-                g.uid = u["id"]
-                g.role = u["role"]
-                g.token = token
-                return u
+    tok = _valid_token(token)
+    if tok:
+        u = user_row(tok["user_id"])
+        if u:
+            g.uid = u["id"]
+            g.role = u["role"]
+            g.token = token
+            return u
     if "uid" in session:
         u = user_row(session["uid"])
         if u:
@@ -158,10 +178,8 @@ def protect():
     if request.path.startswith('/api/') and request.method not in ('GET','HEAD','OPTIONS'):
         token = request.headers.get("X-Auth-Token") or request.headers.get("Authorization", "").replace("Bearer ", "").strip()
         is_token_auth = False
-        if token:
-            tok = q("SELECT user_id, role FROM auth_tokens WHERE token=?", (token,), True)
-            if tok:
-                is_token_auth = True
+        if token and _valid_token(token):
+            is_token_auth = True
         if not is_token_auth:
             if not hmac.compare_digest(session.get('csrf','missing'), request.headers.get('X-CSRF-Token','')):
                 return bad('Security token expired. Refresh and retry.',403)
@@ -178,6 +196,8 @@ def headers(r):
     r.headers['X-Frame-Options']='SAMEORIGIN'
     r.headers['Referrer-Policy']='no-referrer'
     r.headers['Content-Security-Policy']="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
+    if os.getenv("SSPS_HTTPS") == "1":
+        r.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
     if request.path.startswith('/api/'): r.headers['Cache-Control']='no-store'
     return r
 
@@ -185,13 +205,46 @@ def headers(r):
 def internal(e): return bad('Unexpected server error.',500)
 
 # ---------- auth ----------
+_RATE_WINDOW = 600
+_RATE_MAX = 5
+_auth_attempts = {}
+
+
+def _rate_key(kind, identifier=""):
+    ip = request.remote_addr or "unknown"
+    return (kind, identifier.lower(), ip)
+
+
+def _rate_limited(key):
+    now = time.time()
+    recent = [t for t in _auth_attempts.get(key, []) if now - t < _RATE_WINDOW]
+    if recent:
+        _auth_attempts[key] = recent
+    else:
+        _auth_attempts.pop(key, None)
+    return len(recent) >= _RATE_MAX
+
+
+def _record_attempt(key):
+    now = time.time()
+    recent = [t for t in _auth_attempts.get(key, []) if now - t < _RATE_WINDOW]
+    recent.append(now)
+    _auth_attempts[key] = recent
+
+
 @app.post("/api/login")
 def login():
     d = request.get_json(silent=True) or {}
+    un = d.get("username", "").strip()
+    key = _rate_key("login", un)
+    if _rate_limited(key):
+        return bad("Too many failed login attempts. Please wait 10 minutes and try again.", 429)
     from werkzeug.security import check_password_hash
-    u = q("SELECT * FROM users WHERE username=?", (d.get("username", "").strip(),), True)
+    u = q("SELECT * FROM users WHERE username=?", (un,), True)
     if not u or not check_password_hash(u["password_hash"], d.get("password", "")):
+        _record_attempt(key)
         return bad("Username or password is incorrect.", 401)
+    _auth_attempts.pop(key, None)
     tok = secrets.token_hex(32)
     ex("INSERT INTO auth_tokens(token, user_id, role) VALUES(?,?,?)", (tok, u["id"], u["role"]))
     session.clear()
@@ -204,6 +257,10 @@ def login():
 
 @app.post("/api/register")
 def register():
+    key = _rate_key("register")
+    if _rate_limited(key):
+        return bad("Too many registration attempts. Please wait 10 minutes and try again.", 429)
+    _record_attempt(key)
     from werkzeug.security import generate_password_hash
     d = request.get_json(silent=True) or {}
     un, pw, fn = d.get("username", "").strip(), d.get("password", ""), d.get("full_name", "").strip()
@@ -734,17 +791,19 @@ def portfolio_pdf(sid):
 
 @app.get("/api/public/portfolio/<username>/pdf")
 def public_portfolio_pdf(username):
-    u = q("SELECT id, username, full_name, email FROM users WHERE username=? AND role='student'", (username.strip(),), True)
-    if not u:
+    u = q("SELECT id, username, full_name, email, is_public, show_email FROM users WHERE username=? AND role='student'", (username.strip(),), True)
+    if not u or not u["is_public"]:
         return bad("Student not found.", 404)
     d = portfolio_data(u["id"])
+    if not u["show_email"]:
+        d["user"]["email"] = ""
     return _generate_pdf(d)
 
 
 @app.get("/api/public/portfolio/<username>")
 def public_portfolio(username):
-    u = q("SELECT id, username, full_name, email, created_at FROM users WHERE username=? AND role='student'", (username.strip(),), True)
-    if not u:
+    u = q("SELECT id, username, full_name, email, is_public, show_email, created_at FROM users WHERE username=? AND role='student'", (username.strip(),), True)
+    if not u or not u["is_public"]:
         return bad("Candidate portfolio not found.", 404)
     sid = u["id"]
     skills = q("SELECT t.id, t.skill_id, t.level, t.evidence, t.status, s.name AS title, c.name AS category FROM student_skills t "
@@ -761,8 +820,11 @@ def public_portfolio(username):
         cat_map[c].append(s["level"])
 
     radar = [{"category": k, "avg_level": round(sum(v) / len(v), 1), "count": len(v)} for k, v in cat_map.items()]
+    user_payload = {"id": u["id"], "username": u["username"], "full_name": u["full_name"], "member_since": u["created_at"]}
+    if u["show_email"] and u["email"]:
+        user_payload["email"] = u["email"]
     return jsonify(
-        user={"id": u["id"], "username": u["username"], "full_name": u["full_name"], "email": u["email"], "member_since": u["created_at"]},
+        user=user_payload,
         skills=skills,
         projects=projects,
         certs=certs,
@@ -780,6 +842,19 @@ def audit():
 @need()
 def privacy():
     return jsonify(storage='Private server-side SQLite database', role=current_role(), access='Students: own records; faculty: institutional review; administrators: institutional oversight.', encryption='Passwords are hashed. Database files require host-level access protection and encryption.', sharing='Verified PDF exports are downloaded only by authorized users.')
+
+
+@app.post('/api/privacy')
+@need()
+def update_privacy():
+    d = request.get_json(silent=True) or {}
+    u = q("SELECT is_public, show_email FROM users WHERE id=?", (current_uid(),), True)
+    if not u:
+        return bad("User not found.", 404)
+    is_public = int(bool(d["is_public"])) if "is_public" in d else u["is_public"]
+    show_email = int(bool(d["show_email"])) if "show_email" in d else u["show_email"]
+    ex("UPDATE users SET is_public=?, show_email=? WHERE id=?", (is_public, show_email, current_uid()))
+    return jsonify(ok=True, is_public=bool(is_public), show_email=bool(show_email))
 
 @app.get("/api/stats")
 @need("admin")
@@ -819,6 +894,7 @@ def add_user():
 def del_user(uid):
     if uid == current_uid():
         return bad("You cannot delete your own account.")
+    ex("DELETE FROM auth_tokens WHERE user_id=?", (uid,))
     ex("DELETE FROM users WHERE id=?", (uid,))
     return jsonify(ok=True)
 
@@ -835,6 +911,7 @@ def reset_password(uid):
         return bad("User not found.", 404)
     from werkzeug.security import generate_password_hash
     db().execute("UPDATE users SET password_hash=? WHERE id=?", (generate_password_hash(new_pw), uid))
+    db().execute("DELETE FROM auth_tokens WHERE user_id=?", (uid,))
     db().execute("INSERT INTO audit(actor,action,subject) VALUES(?,?,?)", (current_uid(), "PasswordReset", f"user:{uid}"))
     db().commit()
     return jsonify(ok=True)
@@ -899,6 +976,12 @@ def monitor_json(dataset):
     return bad("Unknown dataset. Use 'tokens' or 'all'.", 404)
 
 
+@app.get("/healthz")
+def healthz():
+    q("SELECT 1", one=True)
+    return jsonify(ok=True)
+
+
 @app.get("/")
 def index():
     return app.send_static_file("index.html")
@@ -932,18 +1015,23 @@ def public_portfolio_page(username):
 # ---------- startup ----------
 def init():
     from werkzeug.security import generate_password_hash
+    _auth_attempts.clear()
     con = sqlite3.connect(DB)
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
+    cols = {r[1] for r in con.execute("PRAGMA table_info(users)").fetchall()}
+    if "is_public" not in cols:
+        con.execute("ALTER TABLE users ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0")
+    if "show_email" not in cols:
+        con.execute("ALTER TABLE users ADD COLUMN show_email INTEGER NOT NULL DEFAULT 0")
     if not con.execute("SELECT 1 FROM users").fetchone():
         password = os.environ.get('SSPS_ADMIN_PASSWORD')
         if not password or len(password)<12:
             raise RuntimeError('Set SSPS_ADMIN_PASSWORD to a unique password of at least 12 characters before first startup.')
-        for u, p, n, r in (
-            ("admin", password, "Administrator", "admin"),
-            ("faculty", "Faculty-Pass-123!", "Prof. Faculty Evaluator", "faculty"),
-        ):
-            con.execute("INSERT INTO users(username,password_hash,full_name,role) VALUES(?,?,?,?)", (u, generate_password_hash(p), n, r))
+        con.execute(
+            "INSERT INTO users(username,password_hash,full_name,role) VALUES(?,?,?,?)",
+            ("admin", generate_password_hash(password), "Administrator", "admin"),
+        )
         cats = {"Programming": ["Python", "Java", "C/C++", "JavaScript", "SQL"],
                 "Web & Design": ["HTML/CSS", "UI/UX Design", "Streamlit", "Flask"],
                 "Data & AI": ["Data Analysis", "Machine Learning"],

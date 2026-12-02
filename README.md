@@ -5,13 +5,13 @@
 **A single-institution competency portfolio, faculty evaluation, and academic governance platform.**
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
-![Flask](https://img.shields.io/badge/Flask-3.x-000000?style=flat-square&logo=flask&logoColor=white)
+![Flask](https://img.shields.io/badge/Flask-3.1.3-000000?style=flat-square&logo=flask&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-WAL%20Mode-003B57?style=flat-square&logo=sqlite&logoColor=white)
 ![Waitress](https://img.shields.io/badge/WSGI-Waitress-2563EB?style=flat-square)
 ![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS%20%2B%20SVG-0D9488?style=flat-square)
 ![Desktop](https://img.shields.io/badge/Desktop-PyWebView-7C3AED?style=flat-square)
 
-[Workspaces](#workspaces) • [Workflow](#verification-workflow) • [Quick Start](#quick-start-windows-powershell) • [Architecture](#project-structure) • [Testing](#testing--monitoring) • [Security](#storage--security-architecture)
+[Workspaces](#workspaces) • [Workflow](#verification-workflow) • [Quick Start](#quick-start) • [Environment Variables](#environment-variables) • [Testing](#testing--monitoring) • [Security](#storage--security-architecture)
 
 </div>
 
@@ -19,15 +19,15 @@
 
 ## Overview
 
-**Skillfolio (SSPS)** connects **Students**, **Faculty Evaluators**, and **Institutional Administrators** in one unified verification workflow. Students catalog skills and project artifacts, faculty audit evidence and issue formative endorsements, and verified achievements automatically power dynamic competency radar profiles, certified PDF transcripts, and shareable recruiter URLs.
+**Skillfolio (SSPS)** connects **Students**, **Faculty Evaluators**, and **Institutional Administrators** in one unified verification workflow. Students catalog skills and project artifacts, faculty audit evidence and issue formative endorsements, and verified achievements power dynamic competency radar profiles, certified PDF transcripts, and opt-in public recruiter URLs.
 
 ### Platform Highlights
 
-* **Multi-Account Concurrent Sessions** — Sign in to multiple Student, Faculty, and Admin accounts simultaneously on the same device using isolated bearer tokens (`X-Auth-Token`) and tab-pinned `sessionStorage`.
+* **Multi-Account Concurrent Sessions** — Sign in to multiple Student, Faculty, and Admin accounts simultaneously on the same device using 8-hour expiring bearer tokens (`X-Auth-Token`) and tab-pinned `sessionStorage`.
+* **Opt-In Public Sharing & Email Privacy** — Student public portfolios (`/p/<username>` and `/api/public/...`) and public email display (`is_public`, `show_email`) are **off by default** and controlled in **Student Portal → Privacy & Data**.
 * **Role-Specific Verification Pipelines** — Dedicated 5-stage progress trackers for Student portfolios and Faculty evaluation queues.
 * **Competency Radar Profiling** — Live SVG radar visualization mapping verified proficiency across *Programming*, *Web & Design*, *Data & AI*, *Core CS*, and *Soft Skills*.
 * **Certified Exports** — Server-generated verified PDF transcripts (ReportLab) and institutional CSV datasets (`students`, `skills`, `audit`).
-* **Modern SaaS Interface** — Crisp inline SVG iconography, responsive layout, glassmorphic navigation, and persistent Light/Dark themes.
 
 ---
 
@@ -36,10 +36,11 @@
 | Portal | Route | Audience | Core Capabilities |
 | :--- | :--- | :--- | :--- |
 | **Portal Hub** | `/` | All Users | Unified workspace selector, login, and new student registration |
-| **Student Portal** | `/student` | Students | Self-assess skills (1–5), submit projects & certs, track pipeline status, export verified PDFs |
+| **Student Portal** | `/student` | Students | Self-assess skills (1–5), submit projects & certs, manage privacy toggles, export verified PDFs |
 | **Faculty Portal** | `/faculty` | Evaluators | Audit evidence links, single & batch verify/reject with remarks, search verified talent |
 | **Admin Console** | `/admin` | Administrators | Provision users, reset passwords, manage skill taxonomy, export CSVs, inspect audit logs |
-| **Public Portfolio** | `/p/<username>` | Recruiters | Shareable read-only profile with verified achievements, competency radar, and PDF download |
+| **Public Portfolio** | `/p/<username>` | Recruiters | Opt-in read-only profile with verified achievements, competency radar, and PDF download |
+| **Health Check** | `/healthz` | Monitoring | Public `GET` returning `{"ok": true}` after a lightweight SQLite check |
 
 ---
 
@@ -51,21 +52,24 @@ flowchart LR
     B --> C{"Faculty Audit<br/>& Calibration"}
     C -- "Verified" --> D["Endorsed Record<br/>+ Audit Log Entry"]
     C -- "Rejected + Remarks" --> E["Student Revision<br/>& Resubmission"]
-    D --> F["Public Recruiter Profile (/p/username)<br/>& Certified PDF Transcript"]
+    D --> F["Opt-In Public Profile (/p/username)<br/>& Certified PDF Transcript"]
 ```
 
 ---
 
-## Quick Start (Windows PowerShell)
+## Quick Start
 
-### 1. Set Up Environment
+### 1. Install Dependencies
+Server dependencies are pinned in `requirements.txt` (`Flask`, `waitress`, `reportlab`). Desktop dependencies (`pywebview`, `pyinstaller`) live separately in `requirements-desktop.txt`.
+
 ```powershell
 py -m venv .venv
 .\.venv\Scripts\python -m pip install -r requirements.txt
 ```
 
-### 2. Configure Initial Admin Password
-Set an administrator password (minimum 12 characters) prior to first startup:
+### 2. Set Required Admin Password
+No default passwords or seeded faculty accounts exist. On first startup, `init()` creates **only** the `admin` account using `SSPS_ADMIN_PASSWORD` (minimum 12 characters):
+
 ```powershell
 $env:SSPS_ADMIN_PASSWORD = Read-Host "Choose a unique admin password (12+ characters)"
 ```
@@ -74,44 +78,46 @@ $env:SSPS_ADMIN_PASSWORD = Read-Host "Choose a unique admin password (12+ charac
 ```powershell
 .\.venv\Scripts\python app.py
 ```
-Open **`http://localhost:5000`** in your browser and sign in as `admin` with your chosen password.
-* Create additional faculty accounts from **Admin Console → Users**.
-* Students can self-register directly from `/student` or `/`.
+Open **`http://localhost:5000`** and sign in as `admin` with your chosen password.
+* Provision faculty accounts from **Admin Console → Users**.
+* Students can register themselves from `/student` or `/`.
+* Students who want a shareable `/p/<username>` link must enable **Enable Public Portfolio Link** (and optionally **Show Email on Public Portfolio & PDF**) under **Student Portal → Privacy & Data**.
 
-### 4. Optional Desktop Mode & Packaging
-* **Run Native Desktop Client** (`1280×820` PyWebView window; auto-starts local server if configured in `instance/config.json`):
-  ```powershell
-  .\.venv\Scripts\python desktop.py
-  ```
-* **Build Standalone Windows Executables** (outputs `SSPS.exe` and `SSPS-Server.exe` to `dist/`):
-  ```bat
-  build.bat
-  ```
+### 4. Optional Desktop Client & Packaging
+```powershell
+.\.venv\Scripts\python -m pip install -r requirements-desktop.txt
+.\.venv\Scripts\python desktop.py
+```
+To build Windows executables (`SSPS.exe` and `SSPS-Server.exe` into `dist/`), install `requirements-desktop.txt` and run `build.bat`.
 
 ---
 
-## Tech Stack & Project Structure
+## Environment Variables
 
-| Layer | Technology |
-| :--- | :--- |
-| **Backend & API** | Python 3.10+, Flask 3.x, Waitress (8 threads) |
-| **Database** | Embedded SQLite (`instance/ssps.db`) with WAL mode & foreign keys |
-| **Frontend** | Vanilla ES6 JavaScript, CSS custom properties, inline SVG vector icons |
-| **Documents & Reports** | ReportLab (PDF), Python `csv` (institutional exports) |
-| **Desktop Packaging** | PyWebView 5.x, PyInstaller 6.x |
+| Variable | Required | Default | Purpose |
+| :--- | :--- | :--- | :--- |
+| `SSPS_ADMIN_PASSWORD` | First start | — | Initial `admin` password (12+ characters). Required when the `users` table is empty. |
+| `SSPS_DATA_DIR` | No | `./instance` | Directory storing `ssps.db` and `secret.key`. |
+| `SSPS_SECRET_KEY` | Yes when `SSPS_HTTPS=1` | Generated `instance/secret.key` (`0600`) | Flask session signing key. Startup raises `RuntimeError` if `SSPS_HTTPS=1` without `SSPS_SECRET_KEY`. |
+| `SSPS_HTTPS` | Production (`1`) | `0` | When `1`, enables `SESSION_COOKIE_SECURE` and sends `Strict-Transport-Security` (`max-age=31536000; includeSubDomains`). |
+
+---
+
+## Project Structure
 
 <details>
 <summary><strong>View Full Directory Structure</strong></summary>
 
 ```text
 ssps/
-├── app.py                     # Flask REST API, RBAC, SQLite schema, PDF/CSV exports
+├── app.py                     # Flask REST API, RBAC, SQLite schema, PDF/CSV exports, /healthz
 ├── desktop.py                 # Optional PyWebView desktop application wrapper
 ├── export_monitor.py          # CLI utility to export SQLite state & active tokens to JSON
-├── test_app.py                # Automated security, workflow, and multi-token test suite
+├── test_app.py                # Automated security, workflow, privacy & rate-limit tests
 ├── build.bat                  # PyInstaller build script for Windows executables
-├── requirements.txt           # Python package dependencies
-├── instance/                  # Git-ignored runtime files (ssps.db, secret.key, JSON snapshots)
+├── requirements.txt           # Pinned server dependencies (Flask, waitress, reportlab)
+├── requirements-desktop.txt   # Pinned desktop/packaging dependencies (pywebview, pyinstaller)
+├── instance/                  # Git-ignored runtime data (ssps.db, secret.key, JSON snapshots)
 └── static/
     ├── index.html             # Portal Hub shell
     ├── student.html           # Student Portal shell
@@ -120,7 +126,7 @@ ssps/
     ├── public_portfolio.html  # Public Recruiter Portfolio shell
     ├── common.js              # API client, multi-account switcher, SVG icons, radar & pipelines
     ├── portal.js              # Landing hub UI
-    ├── student.js             # Student workspace UI
+    ├── student.js             # Student workspace UI (includes Privacy & Data toggles)
     ├── faculty.js             # Faculty evaluation & student directory UI
     ├── admin.js               # Admin analytics, user management & taxonomy UI
     ├── public_portfolio.js    # Public recruiter profile UI
@@ -133,56 +139,49 @@ ssps/
 
 ## Testing & Monitoring
 
-### Automated Test Suite
-Executes end-to-end verification, role isolation, multi-token concurrency, and public portfolio tests against an isolated temporary SQLite database:
+### Run Automated Tests
+Runs isolated tests against temporary SQLite databases (covering auth workflows, token expiry/revocation, login/register rate limiting, privacy toggles, `/healthz`, HTTPS enforcement, and no seeded faculty account):
+
 ```powershell
-.\.venv\Scripts\python -m unittest -v test_app
+python -m unittest -v test_app
 ```
 
-### Live JSON Data & Token Monitoring
-Generate human-readable JSON snapshots (`instance/tokens_monitor.json` and `instance/database_monitor.json`) from `instance/ssps.db`:
-```powershell
-.\.venv\Scripts\python export_monitor.py
-```
-Administrators can also query live JSON endpoints over HTTP:
-* `GET /api/monitor/tokens` — Active bearer tokens and associated users
-* `GET /api/monitor/all` — Full snapshot of users, submissions, tokens, and recent audit logs
+### Health Check & JSON Snapshots
+* **Liveness / DB probe**: `GET /healthz` returns `{"ok": true}`.
+* **CLI JSON snapshot**: `python export_monitor.py` writes `instance/tokens_monitor.json` and `instance/database_monitor.json` (admin API equivalents: `/api/monitor/tokens` and `/api/monitor/all`).
 
 ---
 
 ## Storage & Security Architecture
 
 > [!NOTE]
-> **Data Isolation:** All persistent records reside in `instance/ssps.db` (or `SSPS_DATA_DIR`). The `instance/` directory is excluded from Git via `.gitignore` and is never served as static content.
+> **Data Isolation:** All persistent records reside in `instance/ssps.db` (or `SSPS_DATA_DIR`). Both `instance/` and `*.db` are excluded via `.gitignore` and never served statically.
 
-* **Authentication & Keys**: Passwords are salted and hashed with Werkzeug (`generate_password_hash`). Session signing keys are persisted in `instance/secret.key` unless `SSPS_SECRET_KEY` is provided. Note that the SQLite file itself is not encrypted at rest by this application.
-* **Role-Based Access Control**:
-  * **Students** can view and manage only their own submissions.
-  * **Faculty** hold institution-wide permissions for evidence review and talent search.
-  * **Administrators** govern user provisioning, password resets, skill taxonomy, and audit trails.
-* **Evidence & Exports**: Evidence currently consists of structured text and external URLs (no arbitrary file uploads). Verified PDF exports are access-controlled on the server; downloaded files are outside application control.
+* **Tokens & Sessions**: Bearer tokens (`auth_tokens`) expire after **8 hours** (matching `PERMANENT_SESSION_LIFETIME`), expired rows are purged automatically, and admin password resets or user deletions revoke all active tokens for that user.
+* **Rate Limiting**: In-memory rate limiting protects `/api/login` (5 failed attempts per username + IP in 10 minutes → HTTP `429`) and `/api/register` (5 attempts per IP in 10 minutes → HTTP `429`).
+* **Secrets & Permissions**: Auto-generated `instance/secret.key` is created atomically with `os.open(..., O_CREAT | O_EXCL, 0o600)`. Passwords are salted and hashed with Werkzeug (`generate_password_hash`). SQLite at-rest encryption is not provided by the application.
+* **Privacy Defaults**: New student accounts start with `is_public = 0` (public routes `/api/public/...` return `404`) and `show_email = 0` (email omitted from public JSON and public PDF exports).
 
 ---
 
-## Deployment Checklist & Data Migration
+## Deployment Checklist
 
 > [!WARNING]
 > **Prototype Status:** This release is a hardened prototype, not a certified production service. Do not expose the local HTTP server directly to the public internet.
 
-### Production Hardening
-- [ ] Serve strictly behind HTTPS (`SSPS_HTTPS=1`) with a strong `SSPS_SECRET_KEY`.
-- [ ] Store `instance/` on a persistent private volume with restrictive host permissions and automated backups.
-- [ ] Place Waitress behind a reverse proxy (Nginx/Caddy) configured with login rate limiting.
-- [ ] Enable host-level monitoring and dependency vulnerability scanning.
+### Production Infrastructure
+- [ ] Run behind an **HTTPS reverse proxy** (Nginx/Caddy) with `SSPS_HTTPS=1` and proxy-level rate limiting.
+- [ ] Set a strong, randomly generated **`SSPS_SECRET_KEY`** in the environment (mandatory when `SSPS_HTTPS=1`).
+- [ ] Mount **`instance/`** (or `SSPS_DATA_DIR`) on a **persistent private data volume** with restrictive host permissions.
+- [ ] Schedule automated, encrypted **backups of `instance/`** (`ssps.db`).
+- [ ] Monitor `/healthz` and run regular dependency vulnerability checks.
 
 ### Roadmap Before Commercial Launch
 - [ ] Multi-factor authentication (MFA), password recovery, and email verification.
-- [ ] Institution-level multi-tenancy and department-scoped faculty assignments.
-- [ ] Private evidence file uploads with malware scanning.
-- [ ] Consent-based recruiter sharing controls and independent security penetration testing.
+- [ ] Multi-institution tenancy and department-scoped faculty assignments.
+- [ ] Private file evidence uploads with malware scanning.
+- [ ] Independent security penetration testing.
 
 ### Existing Data & Migration
 > [!IMPORTANT]
-> The original database and signing key are deliberately excluded from version control. Keep any original archive as a private backup, and **never publish `instance/`, `.db` files, or `secret.key`**.
-
-To migrate existing data, inspect schema compatibility first, copy the trusted database into `instance/ssps.db` before startup, and **rotate all existing credentials** immediately afterward.
+> **Never commit or share `instance/`, `*.db`, or `secret.key`.** Keep any existing database archive private. Before migrating an existing database into `instance/ssps.db`, verify schema compatibility (including `is_public` and `show_email`, which `init()` migrates safely) and rotate all existing credentials and signing keys.

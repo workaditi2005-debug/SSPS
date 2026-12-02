@@ -1,4 +1,4 @@
-import os,tempfile,unittest
+import base64,os,re,sqlite3,subprocess,sys,tempfile,unittest,zlib
 os.environ['SSPS_DATA_DIR']=tempfile.mkdtemp()
 os.environ['SSPS_ADMIN_PASSWORD']='Test-only-password-123'
 import app
@@ -58,6 +58,13 @@ class SecurityTests(unittest.TestCase):
   # Register student
   r_reg = post(c, 'register', {'username': 'radar_student', 'password': 'Password-12345!', 'full_name': 'Radar Student'})
   self.assertEqual(r_reg.status_code, 200)
+
+  # Hidden by default when is_public is off
+  self.assertEqual(c.get('/api/public/portfolio/radar_student').status_code, 404)
+  self.assertEqual(c.get('/api/public/portfolio/radar_student/pdf').status_code, 404)
+
+  # Enable public sharing
+  self.assertEqual(post(c, 'privacy', {'is_public': True}).status_code, 200)
 
   # Check public API when no verified skills yet
   res = c.get('/api/public/portfolio/radar_student')
@@ -256,5 +263,168 @@ class SecurityTests(unittest.TestCase):
   # Faculty and Admin sessions are still 100% active!
   self.assertEqual(device.get('/api/me', headers=hdr_fac).status_code, 200)
   self.assertEqual(device.get('/api/me', headers=hdr_adm).status_code, 200)
+
+ def test_no_seeded_faculty_account(self):
+  fresh_dir = tempfile.mkdtemp()
+  old_db, old_data = app.DB, app.DATA
+  try:
+   app.DATA = fresh_dir
+   app.DB = os.path.join(fresh_dir, 'ssps.db')
+   app.init()
+   con = sqlite3.connect(app.DB)
+   rows = con.execute('SELECT username, role FROM users').fetchall()
+   con.close()
+   self.assertEqual(rows, [('admin', 'admin')])
+  finally:
+   app.DATA, app.DB = old_data, old_db
+
+ def test_token_expiry_and_revocation(self):
+  app.init(); c = app.app.test_client(); adm = app.app.test_client()
+  def post(client, p, d, token=None):
+   h = {'X-Auth-Token': token} if token else {'X-CSRF-Token': client.get('/api/csrf').json['token']}
+   return client.post('/api/' + p, json=d, headers=h)
+
+  r_adm = post(adm, 'login', {'username': 'admin', 'password': os.environ['SSPS_ADMIN_PASSWORD']})
+  adm_tok = r_adm.json['token']
+
+  r_reg = post(c, 'register', {'username': 'exp_student', 'password': 'Student-Pass-999!', 'full_name': 'Exp Student'})
+  self.assertEqual(r_reg.status_code, 200)
+  uid = r_reg.json['id']
+  tok = r_reg.json['token']
+
+  # Backdate token by 9 hours -> expired
+  con = sqlite3.connect(app.DB)
+  con.execute("UPDATE auth_tokens SET created_at = datetime('now', '-9 hours') WHERE token = ?", (tok,))
+  con.commit()
+  con.close()
+
+  try:
+   c.delete_cookie('session')
+  except Exception:
+   pass
+
+  self.assertEqual(c.get('/api/me', headers={'X-Auth-Token': tok}).status_code, 401)
+  self.assertEqual(c.post('/api/items/projects', json={'title': 'X'}, headers={'X-Auth-Token': tok}).status_code, 403)
+
+  # Confirm expired row was deleted
+  con = sqlite3.connect(app.DB)
+  left = con.execute("SELECT COUNT(*) FROM auth_tokens WHERE token = ?", (tok,)).fetchone()[0]
+  con.close()
+  self.assertEqual(left, 0)
+
+  # Re-login and confirm admin password reset revokes user's tokens
+  r_login = post(c, 'login', {'username': 'exp_student', 'password': 'Student-Pass-999!'})
+  tok2 = r_login.json['token']
+  try:
+   c.delete_cookie('session')
+  except Exception:
+   pass
+  self.assertEqual(c.get('/api/me', headers={'X-Auth-Token': tok2}).status_code, 200)
+  self.assertEqual(post(adm, f'users/{uid}/reset-password', {'password': 'Reset-Strong-Pass-123!'}, token=adm_tok).status_code, 200)
+  self.assertEqual(c.get('/api/me', headers={'X-Auth-Token': tok2}).status_code, 401)
+
+  # Re-login and confirm user deletion revokes tokens
+  r_login2 = post(c, 'login', {'username': 'exp_student', 'password': 'Reset-Strong-Pass-123!'})
+  tok3 = r_login2.json['token']
+  try:
+   c.delete_cookie('session')
+  except Exception:
+   pass
+  self.assertEqual(adm.delete(f'/api/users/{uid}', headers={'X-Auth-Token': adm_tok}).status_code, 200)
+  self.assertEqual(c.get('/api/me', headers={'X-Auth-Token': tok3}).status_code, 401)
+
+ def test_login_and_register_rate_limiting(self):
+  app.init(); c = app.app.test_client()
+  csrf = c.get('/api/csrf').json['token']
+  for _ in range(5):
+   r = c.post('/api/login', json={'username': 'admin', 'password': 'Wrong-Password-123'}, headers={'X-CSRF-Token': csrf})
+   self.assertEqual(r.status_code, 401)
+  r_limited = c.post('/api/login', json={'username': 'admin', 'password': 'Wrong-Password-123'}, headers={'X-CSRF-Token': csrf})
+  self.assertEqual(r_limited.status_code, 429)
+  self.assertIn('error', r_limited.json)
+
+  for i in range(5):
+   r_reg = c.post('/api/register', json={'username': f'ab', 'password': 'short', 'full_name': ''}, headers={'X-CSRF-Token': csrf})
+   self.assertEqual(r_reg.status_code, 400)
+  r_reg_limited = c.post('/api/register', json={'username': 'valid_user', 'password': 'Strong-Password-123!', 'full_name': 'Valid'}, headers={'X-CSRF-Token': csrf})
+  self.assertEqual(r_reg_limited.status_code, 429)
+
+ def test_public_sharing_and_email_privacy(self):
+  app.init(); c = app.app.test_client()
+  csrf = c.get('/api/csrf').json['token']
+  reg = c.post('/api/register', json={
+   'username': 'priv_student',
+   'password': 'Privacy-Pass-123!',
+   'full_name': 'Privacy Student',
+   'email': 'secret.student@university.edu'
+  }, headers={'X-CSRF-Token': csrf})
+  self.assertEqual(reg.status_code, 200)
+  tok = reg.json['token']
+  self.assertFalse(reg.json['is_public'])
+  self.assertFalse(reg.json['show_email'])
+
+  # Public routes hidden when is_public is off
+  self.assertEqual(c.get('/api/public/portfolio/priv_student').status_code, 404)
+  self.assertEqual(c.get('/api/public/portfolio/priv_student/pdf').status_code, 404)
+
+  # Turn on public sharing, keep show_email off
+  self.assertEqual(c.post('/api/privacy', json={'is_public': True, 'show_email': False}, headers={'X-Auth-Token': tok}).status_code, 200)
+  pub = c.get('/api/public/portfolio/priv_student')
+  self.assertEqual(pub.status_code, 200)
+  self.assertNotIn('email', pub.json['user'])
+
+  def pdf_text(pdf_bytes):
+   out = pdf_bytes
+   for body in re.findall(b'\nstream\n(.*?)endstream', pdf_bytes, re.S):
+    body = body.strip()
+    if body.endswith(b'~>'):
+     body = body[:-2]
+    try:
+     out += zlib.decompress(base64.a85decode(body))
+    except Exception:
+     pass
+   return out
+
+  # Confirm email is also absent from public PDF stream
+  pdf_off = c.get('/api/public/portfolio/priv_student/pdf')
+  self.assertEqual(pdf_off.status_code, 200)
+  self.assertNotIn(b'secret.student@university.edu', pdf_text(pdf_off.data))
+
+  # Opt in to show_email -> email appears in JSON and PDF
+  self.assertEqual(c.post('/api/privacy', json={'show_email': True}, headers={'X-Auth-Token': tok}).status_code, 200)
+  pub2 = c.get('/api/public/portfolio/priv_student')
+  self.assertEqual(pub2.status_code, 200)
+  self.assertEqual(pub2.json['user'].get('email'), 'secret.student@university.edu')
+
+  pdf_on = c.get('/api/public/portfolio/priv_student/pdf')
+  self.assertEqual(pdf_on.status_code, 200)
+  self.assertIn(b'secret.student@university.edu', pdf_text(pdf_on.data))
+
+ def test_healthz_and_https_flag(self):
+  app.init(); c = app.app.test_client()
+  hz = c.get('/healthz')
+  self.assertEqual(hz.status_code, 200)
+  self.assertEqual(hz.json, {'ok': True})
+  self.assertNotIn('Strict-Transport-Security', hz.headers)
+
+  # HSTS is emitted when SSPS_HTTPS=1
+  old_https = os.environ.get('SSPS_HTTPS')
+  os.environ['SSPS_HTTPS'] = '1'
+  try:
+   hz_https = c.get('/healthz')
+   self.assertIn('Strict-Transport-Security', hz_https.headers)
+  finally:
+   if old_https is None:
+    os.environ.pop('SSPS_HTTPS', None)
+   else:
+    os.environ['SSPS_HTTPS'] = old_https
+
+  # Startup fails loudly if SSPS_HTTPS=1 and SSPS_SECRET_KEY is missing
+  env = os.environ.copy()
+  env['SSPS_HTTPS'] = '1'
+  env.pop('SSPS_SECRET_KEY', None)
+  res = subprocess.run([sys.executable, '-c', 'import app'], env=env, capture_output=True, text=True)
+  self.assertNotEqual(res.returncode, 0)
+  self.assertIn('SSPS_SECRET_KEY', res.stderr)
 
 if __name__=='__main__': unittest.main()
