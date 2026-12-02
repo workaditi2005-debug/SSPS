@@ -1,6 +1,7 @@
 instance/
 *.db
 *.db*
+*.zip
 secret.key
 .env
 __pycache__/

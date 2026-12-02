@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: ssps-skillfolio
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python app.py
+    healthCheckPath: /healthz
+    disk:
+      name: ssps-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      - key: SSPS_DATA_DIR
+        value: /var/data
+      - key: SSPS_HTTPS
+        value: "1"
+      - key: SSPS_TRUST_PROXY
+        value: "1"
+      - key: SSPS_SECRET_KEY
+        generateValue: true
+      - key: SSPS_ADMIN_PASSWORD
+        sync: false

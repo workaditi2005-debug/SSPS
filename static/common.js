@@ -35,7 +35,17 @@ window.ICONS = {
   chevronDown: `<svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`
 };
 
-// Multi-role session and multi-account token management
+// Multi-role session management backed by server HttpOnly cookies (zero secrets in browser storage)
+window._sspsAccounts = [];
+
+(function purgeLegacyBrowserTokens() {
+  try {
+    ['ssps_accounts', 'ssps_token', 'ssps_token_student', 'ssps_token_faculty', 'ssps_token_admin', 'ssps_active_account_global']
+      .forEach(k => localStorage.removeItem(k));
+    sessionStorage.removeItem('ssps_tab_token');
+  } catch (e) { }
+})();
+
 function getActiveRole() {
   const p = window.location.pathname;
   if (p.startsWith('/student') || p.includes('student.html')) return 'student';
@@ -45,28 +55,37 @@ function getActiveRole() {
 }
 
 function getStoredAccounts() {
-  try {
-    return JSON.parse(localStorage.getItem('ssps_accounts') || '[]');
-  } catch (e) {
-    return [];
-  }
+  return Array.isArray(window._sspsAccounts) ? window._sspsAccounts : [];
 }
 
 function saveStoredAccounts(accounts) {
-  localStorage.setItem('ssps_accounts', JSON.stringify(accounts));
+  window._sspsAccounts = Array.isArray(accounts) ? accounts : [];
+}
+
+async function syncAccounts() {
+  try {
+    const res = await fetch('/api/accounts', { credentials: 'same-origin' });
+    if (res.ok) {
+      const data = await res.json();
+      window._sspsAccounts = Array.isArray(data.accounts) ? data.accounts : [];
+      return window._sspsAccounts;
+    }
+  } catch (e) { }
+  return window._sspsAccounts;
 }
 
 function addOrUpdateAccount(user) {
-  if (!user || !user.token) return;
+  if (!user || !user.id) return;
   const accounts = getStoredAccounts();
-  const idx = accounts.findIndex(a => a.id === user.id && a.role === user.role);
+  const idx = accounts.findIndex(a => String(a.id) === String(user.id) && a.role === user.role);
   const record = {
-    token: user.token,
     id: user.id,
     username: user.username,
     full_name: user.full_name,
     role: user.role,
-    email: user.email || ''
+    email: user.email || '',
+    is_public: !!user.is_public,
+    show_email: !!user.show_email
   };
   if (idx >= 0) {
     accounts[idx] = record;
@@ -82,7 +101,7 @@ function getActiveAccount(role) {
   const accounts = getStoredAccounts();
   if (accounts.length === 0) return null;
 
-  // 1. Check tab-scoped account in sessionStorage (enables concurrent separate accounts per tab)
+  // 1. Check non-secret tab-scoped account ID in sessionStorage
   const tabAccountId = sessionStorage.getItem('ssps_tab_account_id');
   if (tabAccountId) {
     const tabAcc = accounts.find(a => String(a.id) === String(tabAccountId));
@@ -91,7 +110,7 @@ function getActiveAccount(role) {
     }
   }
 
-  // 2. Check role-scoped account in localStorage
+  // 2. Check role-scoped non-secret account ID in localStorage
   if (targetRole) {
     const activeId = localStorage.getItem('ssps_active_account_' + targetRole);
     if (activeId) {
@@ -103,70 +122,34 @@ function getActiveAccount(role) {
     return null;
   }
 
-  // 3. Fallback to global active account
-  const globalActiveId = localStorage.getItem('ssps_active_account_global');
-  if (globalActiveId) {
-    const found = accounts.find(a => String(a.id) === String(globalActiveId));
-    if (found) return found;
-  }
   return accounts[0] || null;
 }
 
 function setActiveAccount(account) {
   if (!account) return;
-  // Pin to this specific tab
-  sessionStorage.setItem('ssps_tab_account_id', account.id);
+  sessionStorage.setItem('ssps_tab_account_id', String(account.id));
   sessionStorage.setItem('ssps_tab_role', account.role);
-  sessionStorage.setItem('ssps_tab_token', account.token);
-
-  // Set in localStorage for other tabs
-  localStorage.setItem('ssps_active_account_' + account.role, account.id);
-  localStorage.setItem('ssps_active_account_global', account.id);
-  localStorage.setItem('ssps_token_' + account.role, account.token);
-  localStorage.setItem('ssps_token', account.token);
+  localStorage.setItem('ssps_active_account_' + account.role, String(account.id));
 }
 
-function getTokenForRole(role) {
+function getAccountIdForRole(role) {
   const targetRole = role || getActiveRole();
   const acc = getActiveAccount(targetRole);
-  if (acc && acc.token) return acc.token;
-
-  // Check tab token
-  const tabToken = sessionStorage.getItem('ssps_tab_token');
+  if (acc && acc.id) return String(acc.id);
+  const tabAccountId = sessionStorage.getItem('ssps_tab_account_id');
   const tabRole = sessionStorage.getItem('ssps_tab_role');
-  if (tabToken && (!targetRole || tabRole === targetRole)) {
-    return tabToken;
+  if (tabAccountId && (!targetRole || tabRole === targetRole)) {
+    return tabAccountId;
   }
-
-  if (targetRole) {
-    const t = localStorage.getItem('ssps_token_' + targetRole);
-    if (t) return t;
-    return '';
-  }
-  return localStorage.getItem('ssps_token') || '';
+  return '';
 }
 
-function setTokenForRole(role, token) {
-  if (role) {
-    localStorage.setItem('ssps_token_' + role, token);
-  }
-  localStorage.setItem('ssps_token', token);
-}
-
-function clearTokenForRole(role) {
+function clearAccountForRole(role) {
   const targetRole = role || getActiveRole();
   sessionStorage.removeItem('ssps_tab_account_id');
   sessionStorage.removeItem('ssps_tab_role');
-  sessionStorage.removeItem('ssps_tab_token');
-  const acc = getActiveAccount(targetRole);
-  if (acc) {
-    removeAccount(acc.id, targetRole, false);
-  } else {
-    if (targetRole) {
-      localStorage.removeItem('ssps_token_' + targetRole);
-      localStorage.removeItem('ssps_active_account_' + targetRole);
-    }
-    localStorage.removeItem('ssps_token');
+  if (targetRole) {
+    localStorage.removeItem('ssps_active_account_' + targetRole);
   }
 }
 
@@ -174,22 +157,20 @@ function getActiveSessions() {
   const accounts = getStoredAccounts();
   const active = {};
   for (const a of accounts) {
-    if (a.role && a.token) {
+    if (a.role) {
       active[a.role] = (active[a.role] || 0) + 1;
-    }
-  }
-  for (const r of ['student', 'faculty', 'admin']) {
-    if (!active[r] && localStorage.getItem('ssps_token_' + r)) {
-      active[r] = 1;
     }
   }
   return active;
 }
 
-window.switchAccount = function (accountId, targetRole) {
+window.switchAccount = async function (accountId, targetRole) {
   const accounts = getStoredAccounts();
   const target = accounts.find(a => String(a.id) === String(accountId) && (!targetRole || a.role === targetRole));
   if (target) {
+    try {
+      await api('/accounts/switch', 'POST', { account_id: target.id });
+    } catch (e) { }
     setActiveAccount(target);
     toast(`Switched to ${target.full_name} (${target.role.toUpperCase()})`);
     setTimeout(() => {
@@ -201,22 +182,20 @@ window.switchAccount = function (accountId, targetRole) {
 window.removeAccount = async function (accountId, role, reload = true) {
   let accounts = getStoredAccounts();
   const target = accounts.find(a => String(a.id) === String(accountId) && (!role || a.role === role));
-  if (target) {
-    try {
-      await fetch('/api/logout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Auth-Token': target.token },
-        body: '{}'
-      });
-    } catch (e) { }
-  }
+  try {
+    await api('/logout', 'POST', { account_id: target ? target.id : accountId });
+  } catch (e) { }
+
   accounts = accounts.filter(a => !(String(a.id) === String(accountId) && (!role || a.role === role)));
   saveStoredAccounts(accounts);
 
+  if (String(sessionStorage.getItem('ssps_tab_account_id') || '') === String(accountId)) {
+    sessionStorage.removeItem('ssps_tab_account_id');
+    sessionStorage.removeItem('ssps_tab_role');
+  }
   const activeId = localStorage.getItem('ssps_active_account_' + role);
   if (String(activeId) === String(accountId)) {
     localStorage.removeItem('ssps_active_account_' + role);
-    localStorage.removeItem('ssps_token_' + role);
     const nextAcc = accounts.find(a => a.role === role);
     if (nextAcc) {
       setActiveAccount(nextAcc);
@@ -229,39 +208,25 @@ window.removeAccount = async function (accountId, role, reload = true) {
 };
 
 window.logoutAllAccounts = async function () {
-  const accounts = getStoredAccounts();
-  for (const a of accounts) {
-    try {
-      await fetch('/api/logout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Auth-Token': a.token },
-        body: '{}'
-      });
-    } catch (e) { }
-  }
-  localStorage.removeItem('ssps_accounts');
-  localStorage.removeItem('ssps_token');
-  localStorage.removeItem('ssps_token_student');
-  localStorage.removeItem('ssps_token_faculty');
-  localStorage.removeItem('ssps_token_admin');
+  try {
+    await api('/logout', 'POST', { all: true });
+  } catch (e) { }
+  saveStoredAccounts([]);
   localStorage.removeItem('ssps_active_account_student');
   localStorage.removeItem('ssps_active_account_faculty');
   localStorage.removeItem('ssps_active_account_admin');
-  localStorage.removeItem('ssps_active_account_global');
   sessionStorage.removeItem('ssps_tab_account_id');
   sessionStorage.removeItem('ssps_tab_role');
-  sessionStorage.removeItem('ssps_tab_token');
   toast('Signed out of all accounts.');
   setTimeout(() => { window.location.href = '/'; }, 300);
 };
 
 async function api(path, method = 'GET', body, targetRole) {
-  const roleToken = getTokenForRole(targetRole);
+  const accountId = getAccountIdForRole(targetRole);
   let csrfToken = '';
-  // Non-GET requests without token require CSRF
-  if (method !== 'GET' && !roleToken) {
+  if (method !== 'GET') {
     try {
-      const csrfRes = await fetch('/api/csrf');
+      const csrfRes = await fetch('/api/csrf', { credentials: 'same-origin' });
       const csrfData = await csrfRes.json();
       csrfToken = csrfData.token || '';
     } catch (e) {
@@ -274,11 +239,12 @@ async function api(path, method = 'GET', body, targetRole) {
   if (csrfToken) {
     headers['X-CSRF-Token'] = csrfToken;
   }
-  if (roleToken) {
-    headers['X-Auth-Token'] = roleToken;
+  if (accountId) {
+    headers['X-Account-Id'] = accountId;
   }
   const res = await fetch('/api' + path, {
     method,
+    credentials: 'same-origin',
     headers,
     body: body ? JSON.stringify(body) : undefined
   });
@@ -304,11 +270,22 @@ function toast(msg, isError) {
 }
 
 const run = fn => async (...args) => {
+  const activeBtn = document.activeElement && document.activeElement.tagName === 'BUTTON' ? document.activeElement : null;
+  if (activeBtn && activeBtn.dataset.busy === '1') return;
+  if (activeBtn) {
+    activeBtn.dataset.busy = '1';
+    activeBtn.disabled = true;
+  }
   try {
     return await fn(...args);
   } catch (err) {
     toast(err.message, true);
     console.error(err);
+  } finally {
+    if (activeBtn) {
+      activeBtn.dataset.busy = '0';
+      activeBtn.disabled = false;
+    }
   }
 };
 
@@ -321,8 +298,12 @@ const levelBar = n => `<span class="bar" title="Proficiency Level ${n} of 5">${[
 
 async function getSessionUser(targetRole) {
   const role = targetRole || getActiveRole();
-  const token = getTokenForRole(role);
-  if (role && !token) {
+  await syncAccounts();
+  const acc = getActiveAccount(role);
+  if (role && !acc) {
+    return null;
+  }
+  if (!acc) {
     return null;
   }
   try {
@@ -334,10 +315,11 @@ async function getSessionUser(targetRole) {
 
 async function doLogout(role) {
   const targetRole = role || getActiveRole();
+  const acc = getActiveAccount(targetRole);
   try {
-    await api('/logout', 'POST', {}, targetRole);
+    await api('/logout', 'POST', acc ? { account_id: acc.id } : {}, targetRole);
   } catch (e) { }
-  clearTokenForRole(targetRole);
+  clearAccountForRole(targetRole);
   window.location.href = targetRole ? `/${targetRole}` : '/';
 }
 
@@ -412,6 +394,18 @@ async function loadNotifications() {
 }
 
 document.addEventListener('click', (e) => {
+  const sw = e.target.closest('[data-switch-id]');
+  if (sw) {
+    e.preventDefault();
+    switchAccount(sw.dataset.switchId, sw.dataset.switchRole || '');
+    return;
+  }
+  const rm = e.target.closest('[data-remove-id]');
+  if (rm) {
+    e.preventDefault();
+    removeAccount(rm.dataset.removeId, rm.dataset.removeRole || '');
+    return;
+  }
   const d = $('#notif-dropdown');
   if (d && !e.target.closest('.notif-wrapper')) {
     d.style.display = 'none';
@@ -445,7 +439,7 @@ window.showAddAccountModal = function () {
         <button class="btn ghost btn-sm" onclick="closeAddAccountModal()" style="font-size:1.1rem; padding:2px 8px; border-radius:50%; line-height:1;">&times;</button>
       </div>
       <p class="meta" style="margin:0 0 16px 0; font-size:0.85rem;">
-        Add a student, faculty, or admin account. Your existing accounts remain active with individual tokens.
+        Add a student, faculty, or admin account. Your existing accounts remain active in isolated server sessions.
       </p>
 
       <div class="portal-tabs" style="justify-content:center; margin-bottom:16px;">
@@ -509,7 +503,7 @@ window.submitAddAccountForm = run(async () => {
     });
   }
 
-  if (res && res.token) {
+  if (res && res.id) {
     addOrUpdateAccount(res);
     closeAddAccountModal();
     toast(`Signed in as ${res.full_name} (${res.role.toUpperCase()})!`);
@@ -523,7 +517,7 @@ function renderTopBar(activePortal, currentUser) {
   const currentTheme = document.documentElement.getAttribute('data-theme') || 'light';
   const themeIcon = currentTheme === 'dark' ? window.ICONS.sun : window.ICONS.moon;
 
-  if (currentUser && currentUser.token) {
+  if (currentUser && currentUser.id) {
     addOrUpdateAccount(currentUser);
   }
 
@@ -561,16 +555,16 @@ function renderTopBar(activePortal, currentUser) {
       <div class="account-dropdown-list">
         ${otherAccounts.map(a => `
           <div class="account-dropdown-item">
-            <div class="account-item-info" onclick="switchAccount('${a.id}', '${a.role}')" style="cursor:pointer; flex:1; display:flex; align-items:center; gap:8px;">
+            <div class="account-item-info" data-switch-id="${Number(a.id)}" data-switch-role="${esc(a.role)}" style="cursor:pointer; flex:1; display:flex; align-items:center; gap:8px;">
               <span class="account-avatar-mini" style="display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; border-radius:6px; background:var(--bg-card); color:var(--text);">${roleIcons[a.role] || window.ICONS.user}</span>
               <div>
                 <strong style="display:block; font-size:0.86rem; color:var(--text);">${esc(a.full_name)}</strong>
-                <span class="meta" style="font-size:0.74rem;">@${esc(a.username)} &bull; ${a.role.toUpperCase()}</span>
+                <span class="meta" style="font-size:0.74rem;">@${esc(a.username)} &bull; ${esc(a.role.toUpperCase())}</span>
               </div>
             </div>
             <div class="account-item-buttons">
-              <button class="btn btn-sm ghost" onclick="switchAccount('${a.id}', '${a.role}')" style="padding:3px 8px; font-size:0.75rem;">Switch</button>
-              <button class="btn btn-sm ghost" onclick="removeAccount('${a.id}', '${a.role}')" title="Sign out this account" style="padding:3px 6px; font-size:0.85rem; color:var(--bad); line-height:1;">&times;</button>
+              <button class="btn btn-sm ghost" data-switch-id="${Number(a.id)}" data-switch-role="${esc(a.role)}" style="padding:3px 8px; font-size:0.75rem;">Switch</button>
+              <button class="btn btn-sm ghost" data-remove-id="${Number(a.id)}" data-remove-role="${esc(a.role)}" title="Sign out this account" style="padding:3px 6px; font-size:0.85rem; color:var(--bad); line-height:1;">&times;</button>
             </div>
           </div>
         `).join('')}
@@ -584,7 +578,7 @@ function renderTopBar(activePortal, currentUser) {
         <span class="user-avatar">${esc(currentUser.full_name.charAt(0).toUpperCase())}</span>
         <div class="user-info" style="text-align:left;">
           <span class="user-name" style="display:block; font-weight:700; font-size:0.85rem; line-height:1.2;">${esc(currentUser.full_name)}</span>
-          <span class="user-role role-badge ${currentUser.role}" style="font-size:0.68rem; padding:1px 6px;">${currentUser.role.toUpperCase()}</span>
+          <span class="user-role role-badge ${esc(currentUser.role)}" style="font-size:0.68rem; padding:1px 6px;">${esc(currentUser.role.toUpperCase())}</span>
         </div>
         <span class="dropdown-arrow" style="display:inline-flex; align-items:center; color:var(--muted); margin-left:2px;">${window.ICONS.chevronDown}</span>
       </button>
@@ -595,7 +589,7 @@ function renderTopBar(activePortal, currentUser) {
             <span class="user-avatar" style="width:36px; height:36px; font-size:1.1rem;">${esc(currentUser.full_name.charAt(0).toUpperCase())}</span>
             <div>
               <strong style="display:block; font-size:0.95rem;">${esc(currentUser.full_name)}</strong>
-              <span class="meta" style="font-size:0.78rem;">@${esc(currentUser.username)} &bull; <span class="role-badge ${currentUser.role}">${currentUser.role.toUpperCase()}</span></span>
+              <span class="meta" style="font-size:0.78rem;">@${esc(currentUser.username)} &bull; <span class="role-badge ${esc(currentUser.role)}">${esc(currentUser.role.toUpperCase())}</span></span>
             </div>
           </div>
           <span class="active-tag">Active Account</span>
@@ -608,7 +602,7 @@ function renderTopBar(activePortal, currentUser) {
             ${window.ICONS.plus} Add Another Account
           </button>
           <div style="display:flex; gap:6px;">
-            <button class="btn ghost btn-sm" style="flex:1; font-size:0.78rem;" onclick="removeAccount('${currentUser.id}', '${currentUser.role}')">
+            <button class="btn ghost btn-sm" style="flex:1; font-size:0.78rem;" data-remove-id="${Number(currentUser.id)}" data-remove-role="${esc(currentUser.role)}">
               Sign out of @${esc(currentUser.username)}
             </button>
             <button class="btn ghost btn-sm" style="flex:1; font-size:0.78rem; color:var(--bad);" onclick="logoutAllAccounts()">
@@ -634,9 +628,9 @@ function renderTopBar(activePortal, currentUser) {
   }, 100);
 
   const sessions = getActiveSessions();
-  const studentActiveBadge = sessions['student'] ? `<span class="session-active-indicator" title="Student session token active on this device">●</span>` : '';
-  const facultyActiveBadge = sessions['faculty'] ? `<span class="session-active-indicator" title="Faculty session token active on this device">●</span>` : '';
-  const adminActiveBadge = sessions['admin'] ? `<span class="session-active-indicator" title="Admin session token active on this device">●</span>` : '';
+  const studentActiveBadge = sessions['student'] ? `<span class="session-active-indicator" title="Student session active on this device">●</span>` : '';
+  const facultyActiveBadge = sessions['faculty'] ? `<span class="session-active-indicator" title="Faculty session active on this device">●</span>` : '';
+  const adminActiveBadge = sessions['admin'] ? `<span class="session-active-indicator" title="Admin session active on this device">●</span>` : '';
   const totalAccountCount = allAccounts.length;
 
   return `

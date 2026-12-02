@@ -1881,3 +1881,74 @@ button.btn.no {
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
 }
+
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+html,
+body {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.workspace,
+main,
+.panel,
+.card,
+.row>div {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.meta a,
+.card {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 800px) {
+  .row {
+    flex-direction: column;
+  }
+
+  .row>div {
+    width: 100%;
+    flex: 1 1 100% !important;
+  }
+
+  .card {
+    grid-template-columns: 1fr;
+  }
+}
+
+[data-theme="dark"] .radar-chart-container h3 {
+  color: #f8fafc !important;
+}
+
+[data-theme="dark"] .radar-chart-container svg text {
+  fill: #cbd5e1 !important;
+}
+
+[data-theme="dark"] .radar-chart-container svg polygon[fill="#f8fafc"] {
+  fill: #0f172a !important;
+}
+
+[data-theme="dark"] .access-denied-box {
+  background: #162033 !important;
+  border-color: #26354d !important;
+  color: #f1f5f9 !important;
+}
+
+[data-theme="dark"] .batch-action-bar {
+  background: #162033 !important;
+  border-color: #26354d !important;
+  color: #f1f5f9 !important;
+}
+
+[data-theme="dark"] .actions[style*="#f0fdfa"] {
+  background: #0f2928 !important;
+  border-color: #115e59 !important;
+}
+

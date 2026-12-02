@@ -51,7 +51,7 @@ function renderFacultyAuthView() {
             <div>
               <strong>${esc(a.full_name)}</strong> <small class="meta">(@${esc(a.username)})</small>
             </div>
-            <button class="btn btn-sm btn-faculty" style="padding:3px 10px; font-size:0.75rem;" onclick="switchAccount('${a.id}', 'faculty')">Switch to Account</button>
+            <button class="btn btn-sm btn-faculty" style="padding:3px 10px; font-size:0.75rem;" data-switch-id="${Number(a.id)}" data-switch-role="faculty">Switch to Account</button>
           </div>
         `).join('')}
       </div>
@@ -102,7 +102,7 @@ function renderFacultyAccessDenied() {
             ${facAccounts.map(a => `
               <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px;">
                 <span>${esc(a.full_name)} (@${esc(a.username)})</span>
-                <button class="btn btn-faculty btn-sm" onclick="switchAccount('${a.id}', 'faculty')">Switch to this Faculty Account</button>
+                <button class="btn btn-faculty btn-sm" data-switch-id="${Number(a.id)}" data-switch-role="faculty">Switch to this Faculty Account</button>
               </div>
             `).join('')}
           </div>
@@ -309,7 +309,7 @@ const FACULTY_VIEWS = {
       <div id="batch-action-bar" class="batch-action-bar" style="display:none;">
         <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
           <strong id="batch-count">0 items selected</strong>
-          <input id="batch-remarks" placeholder="Feedback remark (required for rejection, optional for verification)" style="font-size:0.85rem; padding:8px 12px; width:340px;">
+          <input id="batch-remarks" placeholder="Feedback remark (required for rejection, optional for verification)" style="font-size:0.85rem; padding:8px 12px; width:min(340px, 100%); max-width:100%;">
         </div>
         <div style="display:flex; gap:10px;">
           <button class="btn btn-faculty ok btn-sm" onclick="submitBatchVerification('Verified')" style="display:inline-flex; align-items:center; gap:5px;">${window.ICONS.check} Verify Selected</button>
@@ -384,7 +384,7 @@ const FACULTY_VIEWS = {
           <p class="meta" style="margin:4px 0 0;">Portfolio Review · ${esc(d.user.email || 'No email')}</p>
         </div>
         <div style="display:flex; gap:10px;">
-          <a class="btn btn-faculty" href="/api/portfolio/${sid}/pdf" target="_blank" style="display:inline-flex; align-items:center; gap:6px;">${window.ICONS.download} Download Verified PDF</a>
+          <a class="btn btn-faculty" href="/api/portfolio/${Number(sid)}/pdf?account_id=${Number(me.id)}" target="_blank" style="display:inline-flex; align-items:center; gap:6px;">${window.ICONS.download} Download Verified PDF</a>
         </div>
       </div>
 
@@ -425,7 +425,7 @@ const FACULTY_VIEWS = {
       <h1>Review History & Audit Trail</h1>
       <p class="meta">Recent verification decisions recorded on the system.</p>
       <div class="panel">
-        ${rows.length ? `
+        ${rows.length ? `<div class="table-wrap">
           <table>
             <thead>
               <tr>
@@ -439,13 +439,13 @@ const FACULTY_VIEWS = {
               ${rows.map(r => `
                 <tr>
                   <td>${esc(r.created_at)}</td>
-                  <td>User #${r.actor}</td>
+                  <td>User #${Number(r.actor)}</td>
                   <td><span class="badge" style="color:${r.action === 'Verified' ? 'var(--ok)' : 'var(--bad)'}">${esc(r.action)}</span></td>
                   <td><code>${esc(r.subject)}</code></td>
                 </tr>
               `).join('')}
             </tbody>
-          </table>
+          </table></div>
         ` : '<div class="empty">No audit records found.</div>'}
       </div>
     `;
@@ -468,7 +468,7 @@ const FACULTY_VIEWS = {
 
 window.doFacultyLogin = run(async () => {
   me = await api('/login', 'POST', { username: val('fc_un'), password: val('fc_pw') });
-  if (me && me.token) {
+  if (me && me.id) {
     addOrUpdateAccount(me);
   }
   toast(`Signed in as ${me.full_name}.`);
@@ -497,7 +497,7 @@ window.searchFacultyStudents = run(async () => {
   if (!container) return;
 
   container.innerHTML = results.length ? `
-    <div class="panel" style="margin-top:20px;">
+    <div class="panel" style="margin-top:20px;"><div class="table-wrap">
       <table>
         <thead>
           <tr>
@@ -516,13 +516,13 @@ window.searchFacultyStudents = run(async () => {
               <td>${s.projects}</td>
               <td>${s.certs}</td>
               <td>
-                <button class="btn btn-faculty btn-sm" onclick="switchFacultyTab('inspect', ${s.id})">Inspect Portfolio</button>
-                <a class="btn ghost btn-sm" href="/api/portfolio/${s.id}/pdf" target="_blank">PDF</a>
+                <button class="btn btn-faculty btn-sm" onclick="switchFacultyTab('inspect', ${Number(s.id)})">Inspect Portfolio</button>
+                <a class="btn ghost btn-sm" href="/api/portfolio/${Number(s.id)}/pdf?account_id=${Number(me.id)}" target="_blank">PDF</a>
               </td>
             </tr>
           `).join('')}
         </tbody>
-      </table>
+      </table></div>
     </div>
   ` : '<div class="empty" style="margin-top:20px;">No students match the selected criteria.</div>';
 });

@@ -159,7 +159,7 @@ function toggleAuthTab(tab) {
 
 window.doHubLogin = run(async () => {
   currentUser = await api('/login', 'POST', { username: val('hub_un'), password: val('hub_pw') });
-  if (currentUser && currentUser.token) {
+  if (currentUser && currentUser.id) {
     addOrUpdateAccount(currentUser);
   }
   toast(`Welcome back, ${currentUser.full_name}! Redirecting to ${currentUser.role} portal...`);
@@ -175,7 +175,7 @@ window.doHubRegister = run(async () => {
     username: val('hub_un'),
     password: val('hub_pw')
   });
-  if (currentUser && currentUser.token) {
+  if (currentUser && currentUser.id) {
     addOrUpdateAccount(currentUser);
   }
   toast('Student account created! Redirecting to student portal...');

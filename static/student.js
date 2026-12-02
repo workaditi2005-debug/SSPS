@@ -64,7 +64,7 @@ function renderStudentAuthView(isRegister = false) {
             <div>
               <strong>${esc(a.full_name)}</strong> <small class="meta">(@${esc(a.username)})</small>
             </div>
-            <button class="btn btn-sm btn-student" style="padding:3px 10px; font-size:0.75rem;" onclick="switchAccount('${a.id}', 'student')">Switch to Account</button>
+            <button class="btn btn-sm btn-student" style="padding:3px 10px; font-size:0.75rem;" data-switch-id="${Number(a.id)}" data-switch-role="student">Switch to Account</button>
           </div>
         `).join('')}
       </div>
@@ -121,7 +121,7 @@ function renderAccessDenied() {
             ${studentAccounts.map(a => `
               <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px;">
                 <span>${esc(a.full_name)} (@${esc(a.username)})</span>
-                <button class="btn btn-student btn-sm" onclick="switchAccount('${a.id}', 'student')">Switch to this Student Account</button>
+                <button class="btn btn-student btn-sm" data-switch-id="${Number(a.id)}" data-switch-role="student">Switch to this Student Account</button>
               </div>
             `).join('')}
           </div>
@@ -215,7 +215,7 @@ function studentCard(kind, r) {
         ${extra}
       </div>
       <div>
-        <span class="badge">${r.status}</span>
+        <span class="badge">${esc(r.status)}</span>
       </div>
       ${r.remarks ? `<div class="remark"><strong>Faculty Remark:</strong> ${esc(r.remarks)}</div>` : ''}
       <div class="actions">
@@ -291,7 +291,7 @@ const VIEWS = {
         <h2>Portfolio Status & Next Steps</h2>
         <p>Faculty members review submissions in their evaluation queue. Keep your links and evidence up to date.</p>
         <div style="display:flex; gap:12px; margin-top:14px; flex-wrap:wrap;">
-          <a class="btn btn-student" href="/api/portfolio/${me.id}/pdf" target="_blank" style="display:inline-flex; align-items:center; gap:6px;">${window.ICONS.download} Download Verified PDF</a>
+          <a class="btn btn-student" href="/api/portfolio/${Number(me.id)}/pdf?account_id=${Number(me.id)}" target="_blank" style="display:inline-flex; align-items:center; gap:6px;">${window.ICONS.download} Download Verified PDF</a>
           <button class="btn ghost" onclick="switchTab('portfolio')">Preview Portfolio Page</button>
         </div>
       </div>
@@ -381,26 +381,27 @@ const VIEWS = {
           <a class="btn ghost" href="/p/${encodeURIComponent(me.username)}" target="_blank" style="text-decoration:none; display:inline-flex; align-items:center; gap:6px;">
             View Public Recruiter Page ${window.ICONS.external}
           </a>
-          <a class="btn btn-student" href="/api/portfolio/${me.id}/pdf" target="_blank" style="text-decoration:none; display:inline-flex; align-items:center; gap:8px;">
+          <a class="btn btn-student" href="/api/portfolio/${Number(me.id)}/pdf?account_id=${Number(me.id)}" target="_blank" style="text-decoration:none; display:inline-flex; align-items:center; gap:8px;">
             <span>${window.ICONS.download}</span> Download Official Verified PDF
           </a>
         </div>
       </div>
 
       <!-- Recruiter Shareable Link Banner -->
-      <div class="panel" style="margin-top:20px; background:#ffffff; border:1px solid #c7d2fe; border-left:6px solid #2563eb; border-radius:14px;">
+      <div class="panel" style="margin-top:20px; border:1px solid #c7d2fe; border-left:6px solid #2563eb; border-radius:14px;">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
           <div>
             <span class="role-badge" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; margin-bottom:4px;">RECRUITER SHARE LINK</span>
-            <h3 style="margin:4px 0 2px 0;">Shareable Public Portfolio URL</h3>
-            <p class="meta" style="margin:0;">Recruiters and external employers can access your verified credentials and competency radar without logging in.</p>
+            <h3 style="margin:4px 0 2px 0;">Shareable Public Portfolio URL ${me.is_public ? '<span class="badge Verified" style="margin-left:6px;">Public Enabled</span>' : '<span class="badge Pending" style="margin-left:6px;">Private (Off by Default)</span>'}</h3>
+            <p class="meta" style="margin:0;">${me.is_public ? 'Recruiters can access your verified credentials and competency radar without logging in.' : 'Public sharing is currently disabled. Enable it in Privacy &amp; Data to make this link live.'}</p>
           </div>
-          <div style="display:flex; gap:8px;">
-            <button class="btn btn-student btn-sm" onclick="copyMyPublicLink('${esc(publicUrl)}')" style="display:inline-flex; align-items:center; gap:6px;">${window.ICONS.share} Copy Recruiter Link</button>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            ${!me.is_public ? `<button class="btn btn-sm ghost" onclick="switchTab('privacy')">Privacy Settings</button>` : ''}
+            <button class="btn btn-student btn-sm" data-copy-url="${esc(publicUrl)}" onclick="copyMyPublicLink(this.dataset.copyUrl)" style="display:inline-flex; align-items:center; gap:6px;">${window.ICONS.share} Copy Recruiter Link</button>
             <a href="/p/${encodeURIComponent(me.username)}" target="_blank" class="btn ghost btn-sm" style="display:inline-flex; align-items:center; gap:4px;">Open Page ${window.ICONS.external}</a>
           </div>
         </div>
-        <div style="margin-top:12px; background:#f8fafc; padding:8px 12px; border-radius:8px; border:1px solid #e2e8f0; font-family:monospace; font-size:0.88rem; color:#1e293b; word-break:break-all;">
+        <div style="margin-top:12px; background:var(--ink); padding:8px 12px; border-radius:8px; border:1px solid var(--line); font-family:monospace; font-size:0.88rem; color:var(--text); word-break:break-all;">
           ${esc(publicUrl)}
         </div>
       </div>
@@ -495,7 +496,7 @@ async function renderStudentItemsView(kind, singularLabel) {
 
 window.doStudentLogin = run(async () => {
   me = await api('/login', 'POST', { username: val('st_un'), password: val('st_pw') });
-  if (me && me.token) {
+  if (me && me.id) {
     addOrUpdateAccount(me);
   }
   toast(`Signed in as ${me.full_name}.`);
@@ -509,7 +510,7 @@ window.doStudentRegister = run(async () => {
     username: val('st_un'),
     password: val('st_pw')
   });
-  if (regUser && regUser.token) {
+  if (regUser && regUser.id) {
     addOrUpdateAccount(regUser);
   }
   toast('Student account registered successfully!');

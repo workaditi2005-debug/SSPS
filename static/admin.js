@@ -52,7 +52,7 @@ function renderAdminAuthView() {
             <div>
               <strong>${esc(a.full_name)}</strong> <small class="meta">(@${esc(a.username)})</small>
             </div>
-            <button class="btn btn-sm btn-admin" style="padding:3px 10px; font-size:0.75rem;" onclick="switchAccount('${a.id}', 'admin')">Switch to Account</button>
+            <button class="btn btn-sm btn-admin" style="padding:3px 10px; font-size:0.75rem;" data-switch-id="${Number(a.id)}" data-switch-role="admin">Switch to Account</button>
           </div>
         `).join('')}
       </div>
@@ -98,7 +98,7 @@ function renderAdminAccessDenied() {
             ${adminAccounts.map(a => `
               <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px;">
                 <span>${esc(a.full_name)} (@${esc(a.username)})</span>
-                <button class="btn btn-admin btn-sm" onclick="switchAccount('${a.id}', 'admin')">Switch to Admin Account</button>
+                <button class="btn btn-admin btn-sm" data-switch-id="${Number(a.id)}" data-switch-role="admin">Switch to Admin Account</button>
               </div>
             `).join('')}
           </div>
@@ -167,7 +167,7 @@ async function switchAdminTab(k, arg) {
 
 const ADMIN_VIEWS = {
   async stats() {
-    const s = await api('/stats');
+    const [s, mon] = await Promise.all([api('/stats'), api('/monitor/summary').catch(() => null)]);
 
     return `
       <div class="hero admin-hero">
@@ -192,21 +192,22 @@ const ADMIN_VIEWS = {
       </div>
 
       <div class="panel">
-        <h2>System Health & Architecture</h2>
+        <h2>System Health &amp; Architecture</h2>
         <div class="row">
           <div><strong>Database Engine:</strong> SQLite 3 (WAL mode active, foreign keys enabled)</div>
           <div><strong>Storage Model:</strong> Private local server-side volume</div>
-          <div><strong>Security:</strong> CSRF tokens, strict Content-Security-Policy, secure HTTP-only cookies</div>
+          <div><strong>Security:</strong> CSRF tokens, hashed 8-hour sessions, HttpOnly cookies, strict CSP</div>
+          ${mon ? `<div><strong>Active Sessions:</strong> ${Number(mon.active_sessions)} (S:${Number(mon.sessions_by_role?.student || 0)} F:${Number(mon.sessions_by_role?.faculty || 0)} A:${Number(mon.sessions_by_role?.admin || 0)})</div>` : ''}
         </div>
       </div>
 
       <div class="panel" style="margin-top:20px;">
-        <h2>Institutional Reports & Accreditation Exports (CSV)</h2>
+        <h2>Institutional Reports &amp; Accreditation Exports (CSV)</h2>
         <p class="meta">Export university-wide data for ABET, NAAC, departmental audits, or registrar reporting.</p>
         <div style="display:flex; gap:12px; margin-top:14px; flex-wrap:wrap;">
-          <a class="btn btn-admin btn-sm" href="/api/export/students" target="_blank" style="text-decoration:none;">Export Students Roster (CSV)</a>
-          <a class="btn btn-admin btn-sm" href="/api/export/skills" target="_blank" style="text-decoration:none;">Export Verified Skills Dataset (CSV)</a>
-          <a class="btn btn-admin btn-sm" href="/api/export/audit" target="_blank" style="text-decoration:none;">Export Complete Audit Trail (CSV)</a>
+          <a class="btn btn-admin btn-sm" href="/api/export/students?account_id=${Number(me.id)}" target="_blank" style="text-decoration:none;">Export Students Roster (CSV)</a>
+          <a class="btn btn-admin btn-sm" href="/api/export/skills?account_id=${Number(me.id)}" target="_blank" style="text-decoration:none;">Export Verified Skills Dataset (CSV)</a>
+          <a class="btn btn-admin btn-sm" href="/api/export/audit?account_id=${Number(me.id)}" target="_blank" style="text-decoration:none;">Export Complete Audit Trail (CSV)</a>
         </div>
       </div>
     `;
@@ -254,6 +255,7 @@ const ADMIN_VIEWS = {
 
       <div class="panel" style="margin-top:20px;">
         <h3>Registered Accounts (${usersList.length})</h3>
+        <div class="table-wrap">
         <table>
           <thead>
             <tr>
@@ -270,19 +272,19 @@ const ADMIN_VIEWS = {
                 <td><strong>${esc(u.full_name)}</strong></td>
                 <td><code>${esc(u.username)}</code></td>
                 <td>${esc(u.email || '—')}</td>
-                <td><span class="role-badge ${u.role}">${u.role.toUpperCase()}</span></td>
+                <td><span class="role-badge ${esc(u.role)}">${esc(u.role.toUpperCase())}</span></td>
                 <td>
                   <div style="display:flex; gap:6px;">
-                    <button class="btn ghost btn-sm" onclick="promptResetPassword(${u.id}, '${esc(u.username)}')" style="display:inline-flex; align-items:center; gap:4px;">${window.ICONS.key} Reset PW</button>
+                    <button class="btn ghost btn-sm" data-reset-uid="${Number(u.id)}" data-reset-un="${esc(u.username)}" onclick="promptResetPassword(this.dataset.resetUid, this.dataset.resetUn)" style="display:inline-flex; align-items:center; gap:4px;">${window.ICONS.key} Reset PW</button>
                     ${u.id === me.id ? '<span class="meta" style="align-self:center;">(You)</span>' : `
-                      <button class="btn ghost btn-sm no" onclick="deleteAdminUser(${u.id}, '${esc(u.username)}')">Delete</button>
+                      <button class="btn ghost btn-sm no" data-del-uid="${Number(u.id)}" data-del-un="${esc(u.username)}" onclick="deleteAdminUser(this.dataset.delUid, this.dataset.delUn)">Delete</button>
                     `}
                   </div>
                 </td>
               </tr>
             `).join('')}
           </tbody>
-        </table>
+        </table></div>
       </div>
     `;
   },
@@ -381,6 +383,7 @@ const ADMIN_VIEWS = {
       <p class="meta">Overview of all student portfolios and verified achievements.</p>
 
       <div class="panel">
+        <div class="table-wrap">
         <table>
           <thead>
             <tr>
@@ -401,12 +404,12 @@ const ADMIN_VIEWS = {
                 <td>${s.projects}</td>
                 <td>${s.certs}</td>
                 <td>
-                  <a class="btn btn-admin btn-sm" href="/api/portfolio/${s.id}/pdf" target="_blank">Download PDF</a>
+                  <a class="btn btn-admin btn-sm" href="/api/portfolio/${Number(s.id)}/pdf?account_id=${Number(me.id)}" target="_blank">Download PDF</a>
                 </td>
               </tr>
             `).join('')}
           </tbody>
-        </table>
+        </table></div>
       </div>
     `;
   },
@@ -417,7 +420,7 @@ const ADMIN_VIEWS = {
       <h1>Audit Trail & Institutional Review History</h1>
       <p class="meta">Tamper-evident log of verification actions, reviewer assignments, and timestamps.</p>
       <div class="panel">
-        ${rows.length ? `
+        ${rows.length ? `<div class="table-wrap">
           <table>
             <thead>
               <tr>
@@ -431,15 +434,15 @@ const ADMIN_VIEWS = {
             <tbody>
               ${rows.map(r => `
                 <tr>
-                  <td>#${r.id}</td>
+                  <td>#${Number(r.id)}</td>
                   <td>${esc(r.created_at)}</td>
-                  <td>User #${r.actor}</td>
+                  <td>User #${Number(r.actor)}</td>
                   <td><span class="badge" style="color:${r.action === 'Verified' ? 'var(--ok)' : 'var(--bad)'}">${esc(r.action)}</span></td>
                   <td><code>${esc(r.subject)}</code></td>
                 </tr>
               `).join('')}
             </tbody>
-          </table>
+          </table></div>
         ` : '<div class="empty">No audit records logged yet.</div>'}
       </div>
     `;
@@ -462,7 +465,7 @@ const ADMIN_VIEWS = {
 
 window.doAdminLogin = run(async () => {
   me = await api('/login', 'POST', { username: val('ad_un'), password: val('ad_pw') });
-  if (me && me.token) {
+  if (me && me.id) {
     addOrUpdateAccount(me);
   }
   toast(`Signed in as ${me.full_name}.`);
